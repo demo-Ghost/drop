@@ -3,7 +3,7 @@
 A clean custom NestJS backend foundation for a group-buying product. Uses
 PostgreSQL via **Knex** (query builder + migrations) and **Objection.js** (ORM
 on top of Knex). Designed to run against **Neon** in staging/production and a
-local Dockerized Postgres in development. Vendure-ready (see end of README).
+local Dockerized Postgres in development. Vendure-ready (see end of README)!
 
 ## Project structure
 
