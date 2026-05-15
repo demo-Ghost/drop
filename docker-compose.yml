@@ -1,0 +1,23 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: drop_app_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: drop
+      POSTGRES_PASSWORD: drop
+      POSTGRES_DB: drop_app
+    ports:
+      - "5432:5432"
+    volumes:
+      - drop_app_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U drop -d drop_app"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  drop_app_pgdata:
