@@ -1,0 +1,37 @@
+{
+  "name": "vendure",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "ensure-schema": "node -r dotenv/config -e \"const{Client}=require('pg');const c=new Client({connectionString:process.env.DATABASE_URL,ssl:process.env.DATABASE_URL.includes('localhost')?false:{rejectUnauthorized:false}});c.connect().then(()=>c.query('CREATE SCHEMA IF NOT EXISTS '+(process.env.DB_SCHEMA||'vendure'))).then(r=>{console.log('schema ready');return c.end()}).catch(e=>{console.error(e);process.exit(1)})\"",
+    "predev:server": "npm run ensure-schema",
+    "dev:server": "ts-node ./src/index.ts",
+    "dev:worker": "ts-node ./src/index-worker.ts",
+    "dev:dashboard": "vite --clearScreen false",
+    "dev": "concurrently --kill-others npm:dev:*",
+    "build": "tsc",
+    "build:dashboard": "vite build",
+    "start:server": "node ./dist/index.js",
+    "start:worker": "node ./dist/index-worker.js",
+    "start": "concurrently npm:start:*",
+    "migration:generate": "ts-node ./node_modules/typeorm/cli.js migration:generate -d ./src/index.ts",
+    "migration:run": "ts-node ./node_modules/typeorm/cli.js migration:run -d ./src/index.ts",
+    "migration:revert": "ts-node ./node_modules/typeorm/cli.js migration:revert -d ./src/index.ts"
+  },
+  "dependencies": {
+    "@vendure/asset-server-plugin": "3.6.3",
+    "@vendure/core": "3.6.3",
+    "@vendure/dashboard": "3.6.3",
+    "@vendure/email-plugin": "3.6.3",
+    "@vendure/graphiql-plugin": "3.6.3",
+    "dotenv": "17.4.2",
+    "pg": "^8.20.0"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.20.0",
+    "@vendure/cli": "3.6.3",
+    "concurrently": "9.2.1",
+    "ts-node": "10.9.2",
+    "typescript": "5.8.2"
+  }
+}

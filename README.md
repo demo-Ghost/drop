@@ -1,151 +1,139 @@
-# drop_app — NestJS + Knex + Objection (Neon-ready)
+# drop_app monorepo — NestJS group-buying backend + Vendure
 
-A clean custom NestJS backend foundation for a group-buying product. Uses
-PostgreSQL via **Knex** (query builder + migrations) and **Objection.js** (ORM
-on top of Knex). Designed to run against **Neon** in staging/production and a
-local Dockerized Postgres in development. Vendure-ready (see end of README)!
+Two services that share the same Neon Postgres database, one schema each:
 
-## Project structure
+| App          | Path            | Port | DB schema | Role                                            |
+| ------------ | --------------- | ---- | --------- | ----------------------------------------------- |
+| **drop-app** | `apps/drop-app` | 3000 | `public`  | Group-buying campaigns, custom webhooks         |
+| **Vendure**  | `apps/vendure`  | 3001 | `vendure` | Catalog, customers, orders, payments, Admin UI  |
+
+drop-app uses **Knex + Objection.js**. Vendure uses **TypeORM** internally
+(don't fight it — let it own its schema).
+
+## Repo layout
 
 ```
 drop_app/
-├── docker-compose.yml          # Local Postgres for dev
-├── knexfile.ts                 # Knex CLI config (migrations/seeds)
-├── nest-cli.json
-├── package.json
-├── tsconfig.json
-├── tsconfig.build.json
-├── .env.example
-├── db/
-│   ├── migrations/             # *.ts migrations (UUID, FKs, checks, uniques)
-│   └── seeds/
-└── src/
-    ├── main.ts
-    ├── app.module.ts
-    ├── config/configuration.ts
-    ├── common/base.model.ts
-    ├── database/
-    │   ├── database.module.ts  # Initializes Knex + binds Objection.Model
-    │   └── knex.token.ts
-    ├── models/                 # Objection models for every table
-    ├── users/
-    ├── vendors/
-    ├── products/
-    ├── campaigns/              # Includes the FOR UPDATE join flow
-    ├── orders/
-    ├── payments/               # Idempotent payment_event recorder
-    └── webhooks/               # POST /webhooks/payments (idempotent)
+├── package.json                # npm workspaces root
+├── README.md
+├── .gitignore
+└── apps/
+    ├── drop-app/               # NestJS service (this used to be the root)
+    │   ├── src/
+    │   ├── db/                 # Knex migrations + seeds
+    │   ├── knexfile.ts
+    │   └── package.json
+    └── vendure/                # Vendure server + dashboard
+        ├── src/
+        │   ├── vendure-config.ts
+        │   ├── index.ts
+        │   ├── index-worker.ts
+        │   └── plugins/
+        ├── static/
+        └── package.json
 ```
 
-## 1. Install
+## 1. Install everything
+
+From the repo root:
 
 ```powershell
 npm install
-copy .env.example .env
 ```
 
-## 2. Pick a database
+The root [package.json](package.json) declares `apps/*` as npm workspaces.
 
-### Local (recommended for dev)
+## 2. Configure environment
+
+Each app has its own `.env`. **Use the same `DATABASE_URL`** in both — only
+the schema differs.
+
+`apps/drop-app/.env` (already exists; based on
+[apps/drop-app/.env.example](apps/drop-app/.env.example)):
+
+```
+PORT=3000
+NODE_ENV=development
+DATABASE_URL="postgresql://USER:PASSWORD@ep-xxxx-pooler.region.aws.neon.tech/neondb?sslmode=require"
+```
+
+`apps/vendure/.env`:
+
+```
+APP_ENV=dev
+PORT=3001
+DATABASE_URL="postgresql://USER:PASSWORD@ep-xxxx-pooler.region.aws.neon.tech/neondb?sslmode=require"
+DB_SCHEMA=vendure
+COOKIE_SECRET=<long random string>
+SUPERADMIN_USERNAME=superadmin
+SUPERADMIN_PASSWORD=<change me>
+```
+
+> The `vendure` schema is auto-created by `npm run ensure-schema` (which
+> runs as a `predev:server` hook). You can also create it manually:
+> `CREATE SCHEMA IF NOT EXISTS vendure;`.
+
+## 3. Run drop-app migrations
 
 ```powershell
-docker compose up -d
-# DATABASE_URL in .env stays as the local one.
+npm run drop:migrate
 ```
 
-### Neon (staging/prod)
+Knex migrations live in
+[apps/drop-app/db/migrations/](apps/drop-app/db/migrations/) and target the
+`public` schema. The Vendure-takeover migration
+([20260516000000_vendure_takes_catalog.ts](apps/drop-app/db/migrations/20260516000000_vendure_takes_catalog.ts))
+drops the local `products` / `product_variants` tables and replaces the
+`product_variant_id` FK columns with a `vendure_variant_id` text column on
+both `campaigns` and `order_items`.
 
-In `.env` set:
+## 4. Start both services
 
-```
-DATABASE_URL="postgresql://USER:PASSWORD@ep-xxxx.region.aws.neon.tech/neondb?sslmode=require"
-```
-
-`sslmode=require` is mandatory for Neon. Our connection layer auto-enables TLS
-when the URL is non-local or `sslmode=require` is present.
-
-#### When `rejectUnauthorized: false` is acceptable
-
-The default in [knexfile.ts](knexfile.ts) is
-`ssl: { rejectUnauthorized: false }`. This still encrypts the wire traffic but
-does not validate Neon's certificate chain. It is acceptable for:
-
-- local development against a managed DB,
-- ephemeral preview environments,
-- bootstrap scripts where you cannot ship a CA bundle.
-
-For hardened production you should pin Neon's CA and use
-`ssl: { ca: fs.readFileSync('./certs/neon-ca.pem'), rejectUnauthorized: true }`
-to defend against MITM. Update both [knexfile.ts](knexfile.ts) and
-[src/database/database.module.ts](src/database/database.module.ts).
-
-## 3. Migrate
+In two terminals:
 
 ```powershell
-npm run migration:latest
-npm run seed:run            # optional dev seed
+# Terminal 1 — drop-app on http://localhost:3000
+npm run drop:dev
+
+# Terminal 2 — Vendure server + worker + dashboard on http://localhost:3001
+npm run vendure:dev
 ```
 
-Other migration commands:
+Vendure URLs:
+
+- Admin GraphQL: <http://localhost:3001/admin-api>
+- Shop GraphQL: <http://localhost:3001/shop-api>
+- Admin Dashboard: <http://localhost:3001/dashboard> (default
+  `superadmin` / your `SUPERADMIN_PASSWORD`)
+- GraphiQL: <http://localhost:3001/graphiql/admin>
+
+## 5. Wire a campaign to a Vendure variant
+
+1. In the **Vendure dashboard**: Catalog → Products → create one with at
+   least one variant. Copy the **variant ID** (visible via GraphQL or in
+   the URL).
+2. Create a campaign in drop-app referencing that ID:
 
 ```powershell
-npm run migration:create -- create_some_table
-npm run migration:rollback
-npm run migration:status
-```
-
-## 4. Run
-
-```powershell
-npm run start:dev           # watch mode
-npm run build; npm run start:prod
-```
-
-## 5. Test the Neon connection
-
-A one-liner sanity check (after `npm install` and a valid `.env`):
-
-```powershell
-node -r dotenv/config -e "const k=require('knex')({client:'pg',connection:{connectionString:process.env.DATABASE_URL,ssl:{rejectUnauthorized:false}}}); k.raw('select now() as now, current_database() as db').then(r=>{console.log(r.rows);return k.destroy()}).catch(e=>{console.error(e);process.exit(1)});"
-```
-
-You should see a row with the current timestamp and `neondb` (or `drop_app`).
-
-## 6. Try the campaign join endpoint
-
-Create a vendor, product, variant, then a campaign, then a user, then join.
-
-```powershell
-# 1) Vendor
-curl -X POST http://localhost:3000/vendors -H "Content-Type: application/json" `
-  -d '{"name":"Acme","slug":"acme-2"}'
-
-# 2) Product (use the returned vendor id)
-curl -X POST http://localhost:3000/products -H "Content-Type: application/json" `
-  -d '{"vendor_id":"<VENDOR_ID>","name":"Widget","slug":"widget"}'
-
-# 3) Variant
-curl -X POST http://localhost:3000/products/variants -H "Content-Type: application/json" `
-  -d '{"product_id":"<PRODUCT_ID>","sku":"WID-001","name":"Default","price_cents":1999,"currency":"EUR"}'
-
-# 4) Campaign
 curl -X POST http://localhost:3000/campaigns -H "Content-Type: application/json" `
-  -d '{"product_variant_id":"<VARIANT_ID>","title":"Spring drop","min_quantity":10,"max_quantity":100,"starts_at":"2026-05-01T00:00:00Z","ends_at":"2026-12-31T00:00:00Z"}'
+  -d '{"vendure_variant_id":"<VENDURE_VARIANT_ID>","title":"Spring drop","min_quantity":10,"max_quantity":100,"starts_at":"2026-05-01T00:00:00Z","ends_at":"2026-12-31T00:00:00Z"}'
+```
 
-# 5) User
+3. Create a user and join:
+
+```powershell
 curl -X POST http://localhost:3000/users -H "Content-Type: application/json" `
   -d '{"email":"alice@example.com"}'
 
-# 6) Join
 curl -X POST http://localhost:3000/campaigns/<CAMPAIGN_ID>/join `
   -H "Content-Type: application/json" `
   -d '{"userId":"<USER_ID>","quantity":2}'
 ```
 
-Joining the same campaign twice as the same user → `409 Conflict` (enforced
-both in code and by the `UNIQUE(campaign_id, user_id)` constraint).
+The transactional join flow (`SELECT … FOR UPDATE`, dedup-protected) lives in
+[apps/drop-app/src/campaigns/campaigns.service.ts](apps/drop-app/src/campaigns/campaigns.service.ts).
 
-## 7. Try the payment webhook endpoint
+## 6. Try the payment webhook endpoint
 
 ```powershell
 curl -X POST http://localhost:3000/webhooks/payments `
@@ -153,74 +141,73 @@ curl -X POST http://localhost:3000/webhooks/payments `
   -d '{"provider":"stripe","provider_event_id":"evt_test_123","event_type":"payment_intent.succeeded","payload":{"amount":1999,"currency":"eur"}}'
 ```
 
-Replay the exact same request → response `{"status":"duplicate", ...}`. The
-`UNIQUE(provider, provider_event_id)` constraint guarantees we never insert
-twice, even under a race.
+Replay → `{"status":"duplicate", ...}`. Backed by
+`UNIQUE(provider, provider_event_id)`.
 
-## 8. Production safety notes
+## 7. Test the Neon connection
 
-- **Secrets**: never commit `.env`. Use your platform's secret manager
-  (Doppler, Vercel/Render/Fly secrets, AWS SSM).
-- **TLS**: pin Neon's CA in production (see "When `rejectUnauthorized: false`
-  is acceptable" above).
-- **Migrations**: run `npm run migration:latest` as a deploy step before the
-  app starts. Wrap in CI to fail the deploy if a migration fails.
-- **Pool sizing**: Neon's serverless pooler has connection limits. Keep
-  `DB_POOL_MAX` modest (5–20). Use Neon's PgBouncer endpoint for serverless.
-- **Idempotency**: every external write (webhook, payment mutation) goes
-  through a unique key. Never bypass that.
-- **Transactions**: long-running work inside `transaction(...)` will hold row
-  locks. Keep the campaign join handler short.
-- **Validation**: `ValidationPipe` rejects unknown fields (`forbidNonWhitelisted`).
-- **Observability**: add request logging (e.g. `pino-http`) and DB query
-  logging in non-prod only.
-- **Auth**: this scaffold has no auth. Add a guard before exposing it.
+From `apps/drop-app/`:
 
-## 9. Coexisting with Vendure later
+```powershell
+node -r dotenv/config -e "const k=require('knex')({client:'pg',connection:{connectionString:process.env.DATABASE_URL,ssl:{rejectUnauthorized:false}}}); k.raw('select now() as now, current_database() as db').then(r=>{console.log(r.rows);return k.destroy()}).catch(e=>{console.error(e);process.exit(1)});"
+```
 
-This backend is intentionally a **companion service** rather than a Vendure
-replacement. When you bolt Vendure on:
+## 8. Division of responsibility
 
-| Concern                              | Owner            |
-| ------------------------------------ | ---------------- |
-| Catalog (products, variants, prices) | **Vendure**      |
-| Inventory & stock movements          | **Vendure**      |
-| Customer accounts & checkout         | **Vendure**      |
-| Order lifecycle, shipping, refunds   | **Vendure**      |
-| Payment provider integrations        | **Vendure**      |
-| Group-buying campaigns               | **drop_app**     |
-| Campaign participants & quotas       | **drop_app**     |
-| Group-deal trigger logic & webhooks  | **drop_app**     |
-| Audit/idempotency for campaign ops   | **drop_app**     |
+| Concern                              | Owner                  |
+| ------------------------------------ | ---------------------- |
+| Catalog (products, variants, prices) | **Vendure**            |
+| Inventory & stock movements          | **Vendure**            |
+| Customer accounts & checkout         | **Vendure**            |
+| Order lifecycle, shipping, refunds   | **Vendure**            |
+| Payment provider integrations        | **Vendure**            |
+| Admin UI for catalog/orders          | **Vendure dashboard**  |
+| Group-buying campaigns               | **drop-app**           |
+| Campaign participants & quotas       | **drop-app**           |
+| Custom partner webhooks (idempotent) | **drop-app**           |
 
-Recommended integration shape:
+Cross-reference by **ID only**, never by foreign key — Vendure lives in its
+own schema and migrates on its own cadence. drop-app stores
+`vendure_variant_id` as `text` for that reason.
 
-1. **Don't duplicate the catalog.** Drop the local `products` /
-   `product_variants` tables once Vendure exists, or keep them as a thin
-   reference table that stores only `vendure_variant_id` plus a denormalized
-   snapshot for performance. Campaigns should reference Vendure variant IDs.
-2. **Don't duplicate orders.** When a campaign succeeds, drop_app calls
-   Vendure's Admin API (or emits an event Vendure consumes) to place the
-   real order. drop_app keeps the *campaign participant → order id* mapping.
-3. **Webhooks stay here.** This service can keep being the idempotent intake
-   for partner webhooks (Stripe, shipping providers) and forward normalized
-   events into Vendure via its plugin system or a queue.
-4. **Auth boundary.** Use Vendure's customer JWT to authenticate users on
-   campaign endpoints — drop_app validates the token, then uses the Vendure
-   customer ID as `user_id`.
-5. **Shared DB vs separate DB.** Keep them on **separate schemas** (or
-   separate databases) to avoid migration collisions. Cross-reference by ID,
-   not by foreign key.
+## 9. When a campaign succeeds → place a Vendure order (not yet implemented)
 
-That keeps drop_app focused on the one thing Vendure doesn't do well
-out-of-the-box: real-time, transactional group-buying coordination.
+Intended flow:
+
+1. drop-app detects `current_quantity >= min_quantity` past `ends_at`.
+2. drop-app calls Vendure's Admin API for each participant: `addItemToOrder`
+   → `transitionOrderToState` → `addPaymentToOrder`.
+3. drop-app records the resulting Vendure order ID on the
+   `campaign_participants` row.
+
+Add a `VendureClient` service in drop-app (e.g. `graphql-request` against
+`http://vendure:3001/admin-api` with a service-account token) when you wire
+this up.
+
+## 10. Production safety notes
+
+- **Secrets**: never commit any `.env`. Use your platform's secret manager.
+- **TLS**: pin Neon's CA in production. Update both
+  [apps/drop-app/knexfile.ts](apps/drop-app/knexfile.ts) and
+  [apps/vendure/src/vendure-config.ts](apps/vendure/src/vendure-config.ts).
+- **Migrations**: drop-app uses Knex (`npm run drop:migrate`); Vendure uses
+  TypeORM (`npm run vendure:migrate`). Run both as deploy steps.
+- **Pooling**: use Neon's `-pooler` host. Vendure's worker holds its own
+  connection — keep `DB_POOL_MAX` modest in both apps.
+- **Schema isolation**: never let Vendure write to `public` or drop-app to
+  `vendure`. The `DB_SCHEMA` setting + Knex's default `public` search_path
+  keep them apart.
+- **Auth boundary**: when you're ready, validate Vendure's customer JWT in
+  drop-app and use the Vendure customer ID as a separate
+  `vendure_customer_id` column on `users`.
 
 ---
 
-### Simplified parts (call-outs)
+### Simplified / not yet built
 
-- The webhook handler treats every payment event the same way; a real
-  implementation would dispatch by `event_type` and update the related order.
-- `OrdersService` only lists; no checkout/charge flow yet.
-- No auth, no rate limiting, no observability stack.
-- The local `products`/`variants` tables will be replaced by Vendure references.
+- No `VendureClient` in drop-app yet — campaigns just store the variant ID.
+- No campaign-success → Vendure order placement flow.
+- Webhook handler treats every payment event the same way.
+- No auth, no rate limiting, no observability stack on drop-app.
+- Custom drop-app admin UI for campaigns is planned but not built —
+  Vendure's dashboard handles catalog/orders today.

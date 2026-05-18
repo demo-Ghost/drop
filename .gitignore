@@ -1,6 +1,11 @@
 node_modules/
+**/node_modules/
 dist/
+**/dist/
+.next/
+**/.next/
 .env
+**/.env
 .env.*.local
 .env.local
 *.log
@@ -8,3 +13,9 @@ dist/
 coverage/
 .vscode/
 .idea/
+
+# Vendure
+apps/vendure/.vendure/
+apps/vendure/static/assets/
+apps/vendure/static/email/test-emails/
+apps/vendure/vendure.sqlite
